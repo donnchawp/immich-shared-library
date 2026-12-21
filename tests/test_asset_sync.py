@@ -196,3 +196,25 @@ async def test_a_non_checksum_unique_violation_is_not_recorded_as_a_duplicate(
     )
     assert skipped == 0, "a non-checksum violation was recorded as a permanent duplicate"
     assert await conn.fetchval("SELECT 1") == 1, "the transaction is unusable"
+
+
+async def test_video_stream_copies_name_every_column(conn):
+    """A column missing from _VIDEO_STREAM_TABLES is either a failed INSERT or a
+    silently defaulted value on every synced video.
+
+    Immich v4.0.1 added asset_video."timeBaseNum" as NOT NULL with no default,
+    so the old list failed every video; "isFragmented" came with a default, so
+    leaving it out would have passed quietly with the wrong value. Checked
+    against the fixture schema, so the next column Immich adds fails here.
+    """
+    for table, columns in asset_sync._VIDEO_STREAM_TABLES:
+        copied = {c.strip().strip('"') for c in columns.split(",")}
+        actual = {
+            r["column_name"]
+            for r in await conn.fetch(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = $1",
+                table,
+            )
+        }
+        assert copied == actual - {"assetId"}, table

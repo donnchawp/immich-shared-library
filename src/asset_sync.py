@@ -19,9 +19,14 @@ _CHECKSUM_CONSTRAINT = "asset_ownerId_libraryId_checksum_idx"
 
 # Video stream tables added in Immich v3. All are PK'd on assetId and CASCADE
 # from asset. Copied so Immich doesn't need to re-probe synced video assets.
+# Every column but "assetId" must be listed: tests/test_asset_sync.py checks
+# this against the schema. v4.0.1 added "timeBaseNum" as NOT NULL with no
+# default, so leaving it out fails every video INSERT; "isFragmented" has a
+# default, but the default would be wrong for a fragmented source.
 _VIDEO_STREAM_TABLES = [
     ("asset_video",
-     'bitrate, "frameCount", "timeBase", "index", profile, level, '
+     'bitrate, "frameCount", "timeBase", "timeBaseNum", "isFragmented", '
+     '"index", profile, level, '
      '"colorPrimaries", "colorTransfer", "colorMatrix", "dvProfile", '
      '"dvLevel", "dvBlSignalCompatibilityId", "codecName", "formatName", '
      '"formatLongName", "pixelFormat"'),
