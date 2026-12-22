@@ -191,7 +191,8 @@ CREATE TYPE public.futo_backups_configuration_key_enum AS ENUM (
     'state-path',
     'throttle',
     'support-mode',
-    'restore-awaiting-continue'
+    'restore-awaiting-continue',
+    'installation-id'
 );
 
 
@@ -531,6 +532,24 @@ CREATE FUNCTION public.asset_ocr_delete_audit() RETURNS trigger
 
 
 ALTER FUNCTION public.asset_ocr_delete_audit() OWNER TO postgres;
+
+--
+-- Name: asset_ocr_set_is_pending_reset(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.asset_ocr_set_is_pending_reset() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      UPDATE session_sync_checkpoint
+      SET "isPendingReset" = true
+      WHERE type = 'AssetOcrV1';
+      RETURN NULL;
+    END
+  $$;
+
+
+ALTER FUNCTION public.asset_ocr_set_is_pending_reset() OWNER TO postgres;
 
 --
 -- Name: f_concat_ws(text, text[]); Type: FUNCTION; Schema: public; Owner: postgres
@@ -881,7 +900,8 @@ CREATE TABLE public.album (
     "deletedAt" timestamp with time zone,
     "isActivityEnabled" boolean DEFAULT true NOT NULL,
     "order" character varying DEFAULT 'desc'::character varying NOT NULL,
-    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "isPinned" boolean DEFAULT false NOT NULL
 );
 
 
@@ -994,7 +1014,7 @@ CREATE TABLE public.asset (
     id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
     "ownerId" uuid NOT NULL,
     type character varying NOT NULL,
-    "originalPath" character varying NOT NULL,
+    "originalPath" character varying NOT NULL COLLATE pg_catalog."C",
     "fileCreatedAt" timestamp with time zone NOT NULL,
     "fileModifiedAt" timestamp with time zone NOT NULL,
     "isFavorite" boolean DEFAULT false NOT NULL,
@@ -1209,10 +1229,10 @@ ALTER TABLE public.asset_job_status OWNER TO postgres;
 
 CREATE TABLE public.asset_keyframe (
     "assetId" uuid NOT NULL,
-    pts integer[] NOT NULL,
-    "accDuration" integer[] NOT NULL,
-    "ownDuration" integer[] NOT NULL,
-    "totalDuration" integer NOT NULL,
+    pts bigint[] NOT NULL,
+    "accDuration" bigint[] NOT NULL,
+    "ownDuration" bigint[] NOT NULL,
+    "totalDuration" bigint NOT NULL,
     "packetCount" integer NOT NULL,
     "outputFrames" integer NOT NULL
 );
@@ -1289,12 +1309,37 @@ CREATE TABLE public.asset_ocr_audit (
 ALTER TABLE public.asset_ocr_audit OWNER TO postgres;
 
 --
+-- Name: asset_upload; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.asset_upload (
+    id uuid NOT NULL,
+    "ownerId" uuid NOT NULL,
+    "sharedLinkId" uuid,
+    "livePhotoVideoId" uuid,
+    size bigint NOT NULL,
+    "fileCreatedAt" timestamp with time zone NOT NULL,
+    "fileModifiedAt" timestamp with time zone NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    visibility public.asset_visibility_enum DEFAULT 'timeline'::public.asset_visibility_enum NOT NULL,
+    "isFavorite" boolean DEFAULT false NOT NULL,
+    checksum bytea NOT NULL,
+    path character varying NOT NULL,
+    "originalFileName" character varying NOT NULL,
+    "sidecarPath" character varying,
+    "iCloudId" character varying
+);
+
+
+ALTER TABLE public.asset_upload OWNER TO postgres;
+
+--
 -- Name: asset_video; Type: TABLE; Schema: public; Owner: postgres
 --
 
 CREATE TABLE public.asset_video (
     "assetId" uuid NOT NULL,
-    bitrate integer NOT NULL,
+    bitrate bigint NOT NULL,
     "frameCount" integer NOT NULL,
     "timeBase" integer NOT NULL,
     index smallint NOT NULL,
@@ -1309,7 +1354,9 @@ CREATE TABLE public.asset_video (
     "codecName" text NOT NULL,
     "formatName" text NOT NULL,
     "formatLongName" text NOT NULL,
-    "pixelFormat" text NOT NULL
+    "pixelFormat" text NOT NULL,
+    "isFragmented" boolean DEFAULT false NOT NULL,
+    "timeBaseNum" integer NOT NULL
 );
 
 
@@ -1325,7 +1372,8 @@ CREATE TABLE public.auth_challenge (
     challenge character varying NOT NULL,
     "userId" uuid,
     "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
-    "expiresAt" timestamp with time zone NOT NULL
+    "expiresAt" timestamp with time zone NOT NULL,
+    "codeChallenge" character varying
 );
 
 
@@ -1366,11 +1414,29 @@ ALTER TABLE public.cluster_group_request OWNER TO postgres;
 
 CREATE TABLE public.face_search (
     "faceId" uuid NOT NULL,
-    embedding public.vector(512) NOT NULL
-);
+    embedding public.halfvec(512) NOT NULL
+)
+WITH (toast_tuple_target='8160');
 
 
 ALTER TABLE public.face_search OWNER TO postgres;
+
+--
+-- Name: futo_backups_api_keys; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.futo_backups_api_keys (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    "userId" text NOT NULL,
+    "keyHash" text NOT NULL,
+    prefix text NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "lastUsedAt" timestamp with time zone
+);
+
+
+ALTER TABLE public.futo_backups_api_keys OWNER TO postgres;
 
 --
 -- Name: futo_backups_backends; Type: TABLE; Schema: public; Owner: postgres
@@ -1493,7 +1559,12 @@ CREATE TABLE public.futo_backups_repositories (
     "backendId" uuid NOT NULL,
     "retentionPolicy" jsonb,
     "siteCode" text,
-    "storageClusterCode" text
+    "storageClusterCode" text,
+    name text,
+    password text,
+    "restoreOnly" boolean DEFAULT false NOT NULL,
+    "excludePaths" text[] DEFAULT '{}'::text[] NOT NULL,
+    "excludePatterns" text[] DEFAULT '{}'::text[] NOT NULL
 );
 
 
@@ -1522,6 +1593,22 @@ CREATE TABLE public.futo_backups_repository_schedule (
 
 
 ALTER TABLE public.futo_backups_repository_schedule OWNER TO postgres;
+
+--
+-- Name: futo_backups_restic_endpoints; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.futo_backups_restic_endpoints (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    "secretHash" text NOT NULL,
+    "remoteId" text NOT NULL,
+    "appendOnly" boolean DEFAULT false NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+ALTER TABLE public.futo_backups_restic_endpoints OWNER TO postgres;
 
 --
 -- Name: futo_backups_schedule; Type: TABLE; Schema: public; Owner: postgres
@@ -1765,11 +1852,11 @@ CREATE TABLE public.naturalearth_countries (
 ALTER TABLE public.naturalearth_countries OWNER TO postgres;
 
 --
--- Name: naturalearth_countries_tmp_id_seq1; Type: SEQUENCE; Schema: public; Owner: postgres
+-- Name: naturalearth_countries_tmp_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
 --
 
 ALTER TABLE public.naturalearth_countries ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME public.naturalearth_countries_tmp_id_seq1
+    SEQUENCE NAME public.naturalearth_countries_tmp_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -2028,7 +2115,8 @@ CREATE TABLE public.session_sync_checkpoint (
     "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
     "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
     ack character varying NOT NULL,
-    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "isPendingReset" boolean DEFAULT false NOT NULL
 );
 
 
@@ -2075,8 +2163,9 @@ ALTER TABLE public.shared_link_asset OWNER TO postgres;
 
 CREATE TABLE public.smart_search (
     "assetId" uuid NOT NULL,
-    embedding public.vector(1152) NOT NULL
-);
+    embedding public.halfvec(1152) NOT NULL
+)
+WITH (toast_tuple_target='8160');
 
 
 ALTER TABLE public.smart_search OWNER TO postgres;
@@ -2618,6 +2707,14 @@ ALTER TABLE ONLY public.asset
 
 
 --
+-- Name: asset_upload asset_upload_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.asset_upload
+    ADD CONSTRAINT asset_upload_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: asset_video asset_video_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -2671,6 +2768,22 @@ ALTER TABLE ONLY public.cluster_group_request
 
 ALTER TABLE ONLY public.face_search
     ADD CONSTRAINT face_search_pkey PRIMARY KEY ("faceId");
+
+
+--
+-- Name: futo_backups_api_keys futo_backups_api_keys_keyHash_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_api_keys
+    ADD CONSTRAINT "futo_backups_api_keys_keyHash_uq" UNIQUE ("keyHash");
+
+
+--
+-- Name: futo_backups_api_keys futo_backups_api_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_api_keys
+    ADD CONSTRAINT futo_backups_api_keys_pkey PRIMARY KEY (id);
 
 
 --
@@ -2759,6 +2872,30 @@ ALTER TABLE ONLY public.futo_backups_repository_path
 
 ALTER TABLE ONLY public.futo_backups_repository_schedule
     ADD CONSTRAINT futo_backups_repository_schedule_pkey PRIMARY KEY ("scheduleId", "repositoryId");
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_name_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT futo_backups_restic_endpoints_name_uq UNIQUE (name);
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT futo_backups_restic_endpoints_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_remoteId_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT "futo_backups_restic_endpoints_remoteId_uq" UNIQUE ("remoteId");
 
 
 --
@@ -3681,6 +3818,13 @@ CREATE INDEX "asset_libraryId_idx" ON public.asset USING btree ("libraryId");
 
 
 --
+-- Name: asset_libraryId_originalPath_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX "asset_libraryId_originalPath_idx" ON public.asset USING btree ("libraryId", "originalPath") INCLUDE (id, "isOffline", "isExternal", status, "fileModifiedAt");
+
+
+--
 -- Name: asset_livePhotoVideoId_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -3779,13 +3923,6 @@ CREATE INDEX "asset_originalFilename_trigram_idx" ON public.asset USING gin (pub
 
 
 --
--- Name: asset_originalPath_libraryId_idx; Type: INDEX; Schema: public; Owner: postgres
---
-
-CREATE INDEX "asset_originalPath_libraryId_idx" ON public.asset USING btree ("originalPath", "libraryId");
-
-
---
 -- Name: asset_ownerId_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -3821,6 +3958,20 @@ CREATE INDEX "asset_updateId_idx" ON public.asset USING btree ("updateId");
 
 
 --
+-- Name: asset_upload_ownerId_checksum_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX "asset_upload_ownerId_checksum_idx" ON public.asset_upload USING btree ("ownerId", checksum);
+
+
+--
+-- Name: asset_upload_sharedLinkId_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX "asset_upload_sharedLinkId_idx" ON public.asset_upload USING btree ("sharedLinkId");
+
+
+--
 -- Name: auth_challenge_userId_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -3831,8 +3982,9 @@ CREATE INDEX "auth_challenge_userId_idx" ON public.auth_challenge USING btree ("
 -- Name: clip_index; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE INDEX clip_index ON public.smart_search USING vchordrq (embedding public.vector_cosine_ops) WITH (options='
-        residual_quantization = false
+CREATE INDEX clip_index ON public.smart_search USING vchordrq (embedding public.halfvec_cosine_ops) WITH (options='
+        rerank_in_table = true
+        residual_quantization = true
         [build.internal]
         lists = [1024]
         spherical_centroids = true
@@ -3866,7 +4018,8 @@ CREATE INDEX "cluster_group_updateId_idx" ON public.cluster_group USING btree ("
 -- Name: face_index; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE INDEX face_index ON public.face_search USING vchordrq (embedding public.vector_cosine_ops) WITH (options='
+CREATE INDEX face_index ON public.face_search USING vchordrq (embedding public.halfvec_cosine_ops) WITH (options='
+        rerank_in_table = true
         residual_quantization = false
         [build.internal]
         lists = [1024]
@@ -4682,6 +4835,13 @@ CREATE TRIGGER asset_ocr_delete_audit AFTER DELETE ON public.asset_ocr REFERENCI
 
 
 --
+-- Name: asset_ocr asset_ocr_set_is_pending_reset; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER asset_ocr_set_is_pending_reset AFTER TRUNCATE ON public.asset_ocr FOR EACH STATEMENT EXECUTE FUNCTION public.asset_ocr_set_is_pending_reset();
+
+
+--
 -- Name: asset_ocr asset_ocr_updatedAt; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -5082,6 +5242,22 @@ ALTER TABLE ONLY public.asset
 
 ALTER TABLE ONLY public.asset
     ADD CONSTRAINT "asset_stackId_fkey" FOREIGN KEY ("stackId") REFERENCES public.stack(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+
+--
+-- Name: asset_upload asset_upload_ownerId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.asset_upload
+    ADD CONSTRAINT "asset_upload_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+
+--
+-- Name: asset_upload asset_upload_sharedLinkId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.asset_upload
+    ADD CONSTRAINT "asset_upload_sharedLinkId_fkey" FOREIGN KEY ("sharedLinkId") REFERENCES public.shared_link(id) ON UPDATE CASCADE ON DELETE SET NULL;
 
 
 --

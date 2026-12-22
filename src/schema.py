@@ -47,7 +47,8 @@ REQUIRED_SCHEMA: dict[str, set[str]] = {
         "assetId", "text",
     },
     "asset_video": {
-        "assetId", "bitrate", "frameCount", "timeBase", "index", "profile",
+        "assetId", "bitrate", "frameCount", "timeBase", "timeBaseNum",
+        "isFragmented", "index", "profile",
         "level", "colorPrimaries", "colorTransfer", "colorMatrix", "dvProfile",
         "dvLevel", "dvBlSignalCompatibilityId", "codecName", "formatName",
         "formatLongName", "pixelFormat",
@@ -140,7 +141,8 @@ INSERTED_COLUMNS: dict[str, set[str]] = {
         "assetId", "text",
     },
     "asset_video": {
-        "assetId", "bitrate", "frameCount", "timeBase", "index", "profile",
+        "assetId", "bitrate", "frameCount", "timeBase", "timeBaseNum",
+        "isFragmented", "index", "profile",
         "level", "colorPrimaries", "colorTransfer", "colorMatrix", "dvProfile",
         "dvLevel", "dvBlSignalCompatibilityId", "codecName", "formatName",
         "formatLongName", "pixelFormat",
