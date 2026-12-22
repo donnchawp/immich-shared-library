@@ -1414,12 +1414,29 @@ ALTER TABLE public.cluster_group_request OWNER TO postgres;
 
 CREATE TABLE public.face_search (
     "faceId" uuid NOT NULL,
-    embedding public.vector(512) NOT NULL
+    embedding public.halfvec(512) NOT NULL
 )
 WITH (toast_tuple_target='8160');
 
 
 ALTER TABLE public.face_search OWNER TO postgres;
+
+--
+-- Name: futo_backups_api_keys; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.futo_backups_api_keys (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    "userId" text NOT NULL,
+    "keyHash" text NOT NULL,
+    prefix text NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "lastUsedAt" timestamp with time zone
+);
+
+
+ALTER TABLE public.futo_backups_api_keys OWNER TO postgres;
 
 --
 -- Name: futo_backups_backends; Type: TABLE; Schema: public; Owner: postgres
@@ -1543,7 +1560,11 @@ CREATE TABLE public.futo_backups_repositories (
     "retentionPolicy" jsonb,
     "siteCode" text,
     "storageClusterCode" text,
-    name text
+    name text,
+    password text,
+    "restoreOnly" boolean DEFAULT false NOT NULL,
+    "excludePaths" text[] DEFAULT '{}'::text[] NOT NULL,
+    "excludePatterns" text[] DEFAULT '{}'::text[] NOT NULL
 );
 
 
@@ -1572,6 +1593,22 @@ CREATE TABLE public.futo_backups_repository_schedule (
 
 
 ALTER TABLE public.futo_backups_repository_schedule OWNER TO postgres;
+
+--
+-- Name: futo_backups_restic_endpoints; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.futo_backups_restic_endpoints (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    "secretHash" text NOT NULL,
+    "remoteId" text NOT NULL,
+    "appendOnly" boolean DEFAULT false NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+ALTER TABLE public.futo_backups_restic_endpoints OWNER TO postgres;
 
 --
 -- Name: futo_backups_schedule; Type: TABLE; Schema: public; Owner: postgres
@@ -1815,15 +1852,15 @@ CREATE TABLE public.naturalearth_countries (
 ALTER TABLE public.naturalearth_countries OWNER TO postgres;
 
 --
--- Name: naturalearth_countries_tmp_id_seq1; Type: SEQUENCE; Schema: public; Owner: postgres
+-- Name: naturalearth_countries_tmp_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
 --
 
 ALTER TABLE public.naturalearth_countries ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME public.naturalearth_countries_tmp_id_seq1
+    SEQUENCE NAME public.naturalearth_countries_tmp_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
-    NO MAXVALUE
+    MAXVALUE 2147483647
     CACHE 1
 );
 
@@ -2126,7 +2163,7 @@ ALTER TABLE public.shared_link_asset OWNER TO postgres;
 
 CREATE TABLE public.smart_search (
     "assetId" uuid NOT NULL,
-    embedding public.vector(1152) NOT NULL
+    embedding public.halfvec(1152) NOT NULL
 )
 WITH (toast_tuple_target='8160');
 
@@ -2734,6 +2771,22 @@ ALTER TABLE ONLY public.face_search
 
 
 --
+-- Name: futo_backups_api_keys futo_backups_api_keys_keyHash_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_api_keys
+    ADD CONSTRAINT "futo_backups_api_keys_keyHash_uq" UNIQUE ("keyHash");
+
+
+--
+-- Name: futo_backups_api_keys futo_backups_api_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_api_keys
+    ADD CONSTRAINT futo_backups_api_keys_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: futo_backups_backends futo_backups_backends_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -2819,6 +2872,30 @@ ALTER TABLE ONLY public.futo_backups_repository_path
 
 ALTER TABLE ONLY public.futo_backups_repository_schedule
     ADD CONSTRAINT futo_backups_repository_schedule_pkey PRIMARY KEY ("scheduleId", "repositoryId");
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_name_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT futo_backups_restic_endpoints_name_uq UNIQUE (name);
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT futo_backups_restic_endpoints_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: futo_backups_restic_endpoints futo_backups_restic_endpoints_remoteId_uq; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.futo_backups_restic_endpoints
+    ADD CONSTRAINT "futo_backups_restic_endpoints_remoteId_uq" UNIQUE ("remoteId");
 
 
 --
@@ -3905,8 +3982,9 @@ CREATE INDEX "auth_challenge_userId_idx" ON public.auth_challenge USING btree ("
 -- Name: clip_index; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE INDEX clip_index ON public.smart_search USING vchordrq (embedding public.vector_cosine_ops) WITH (options='
-        residual_quantization = false
+CREATE INDEX clip_index ON public.smart_search USING vchordrq (embedding public.halfvec_cosine_ops) WITH (options='
+        rerank_in_table = true
+        residual_quantization = true
         [build.internal]
         lists = [1024]
         spherical_centroids = true
@@ -3940,7 +4018,8 @@ CREATE INDEX "cluster_group_updateId_idx" ON public.cluster_group USING btree ("
 -- Name: face_index; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE INDEX face_index ON public.face_search USING vchordrq (embedding public.vector_cosine_ops) WITH (options='
+CREATE INDEX face_index ON public.face_search USING vchordrq (embedding public.halfvec_cosine_ops) WITH (options='
+        rerank_in_table = true
         residual_quantization = false
         [build.internal]
         lists = [1024]
@@ -4717,14 +4796,14 @@ CREATE TRIGGER asset_face_set_asset_state BEFORE INSERT ON public.asset_face FOR
 -- Name: asset asset_face_update_asset_state; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
-CREATE TRIGGER asset_face_update_asset_state AFTER UPDATE ON public.asset FOR EACH ROW WHEN (((old."ownerId" IS DISTINCT FROM new."ownerId") OR (old.visibility IS DISTINCT FROM new.visibility) OR (old."deletedAt" IS DISTINCT FROM new."deletedAt"))) EXECUTE FUNCTION public.asset_face_update_asset_state();
+CREATE TRIGGER asset_face_update_asset_state AFTER UPDATE ON public.asset FOR EACH ROW WHEN ((((old."ownerId" IS DISTINCT FROM new."ownerId") OR (old.visibility IS DISTINCT FROM new.visibility)) OR (old."deletedAt" IS DISTINCT FROM new."deletedAt"))) EXECUTE FUNCTION public.asset_face_update_asset_state();
 
 
 --
 -- Name: asset_face asset_face_updatedAt; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
-CREATE TRIGGER "asset_face_updatedAt" BEFORE UPDATE ON public.asset_face FOR EACH ROW WHEN ((NOT ((old."ownerId" IS DISTINCT FROM new."ownerId") OR (old."assetVisibility" IS DISTINCT FROM new."assetVisibility") OR (old."assetDeletedAt" IS DISTINCT FROM new."assetDeletedAt")))) EXECUTE FUNCTION public.updated_at();
+CREATE TRIGGER "asset_face_updatedAt" BEFORE UPDATE ON public.asset_face FOR EACH ROW WHEN ((NOT (((old."ownerId" IS DISTINCT FROM new."ownerId") OR (old."assetVisibility" IS DISTINCT FROM new."assetVisibility")) OR (old."assetDeletedAt" IS DISTINCT FROM new."assetDeletedAt")))) EXECUTE FUNCTION public.updated_at();
 
 
 --
